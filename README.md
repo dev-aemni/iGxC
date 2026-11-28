@@ -33,7 +33,16 @@ Built in C++17 for **Termux:X11**, **Linux (X11)**, and **Windows**.
 
 ---
 
-## Installation (Termux)
+## Installation
+
+### Windows (Downloads `igxc.exe` + `samples/` and sets `PATH`)
+Download and double-click **`install.bat`** (or run in PowerShell):
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/dev-aemni/iGxC/master/install.bat -OutFile install.bat; .\install.bat
+```
+
+### Termux (One-line install)
 
 ```bash
 git clone https://github.com/dev-aemni/iGxC.git ~/programs/iGxC
