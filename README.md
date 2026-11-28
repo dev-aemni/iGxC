@@ -42,6 +42,13 @@ Download and double-click **`install.bat`** (or run in PowerShell):
 iwr -useb https://raw.githubusercontent.com/dev-aemni/iGxC/master/install.bat -OutFile install.bat; .\install.bat
 ```
 
+After running `install.bat`, open a new terminal and run **`igxc`** directly (the installer saves it as `igxc.exe`, adds it to `PATH`, and sets `%IGXC_SAMPLES%`):
+
+```cmd
+igxc path.gif -size 250x400
+igxc %IGXC_SAMPLES%\sample.gif
+```
+
 ### Termux (One-line install)
 
 ```bash
