@@ -1,0 +1,37 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make libx11-dev libxext-dev libxfixes-dev \
+            libavformat-dev libavcodec-dev libswscale-dev libswresample-dev \
+            libavutil-dev libsdl2-dev
+      - name: Build Linux binary
+        run: make CXX=g++ && mv igxc igxc-linux-x86_64
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: igxc-linux-x86_64
+
+  build-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 make
+      - name: Build Windows exe
+        run: make win && mv igxc.exe igxc-windows-x86_64.exe
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: igxc-windows-x86_64.exe
