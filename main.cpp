@@ -90,7 +90,7 @@ void print_usage(const char* prog) {
         << "Window & Playback:\n"
         << "  -size WxH|W:H   Resize (e.g. 250x400, 250x0, or ratio 9:16)\n"
         << "  -keep           Keep aspect ratio within -size WxH\n"
-        << "  -zoom [true|N]  Enable +/- & wheel zoom (OFF by default; optional scale N)\n"
+        << "  -zoom [true|false|N] Enable +/- & wheel zoom (OFF by default; optional scale N)\n"
         << "  -pos XxY        Start window at X,Y\n"
         << "  -corner POS     Snap to tl, tr, bl, br, or center\n"
         << "  -top            Always on top\n"
