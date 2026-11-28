@@ -31,14 +31,14 @@ struct AppOptions {
     uint8_t bg_r = 0;
     uint8_t bg_g = 0;
     uint8_t bg_b = 0;
-    bool transparent_bg = true;  // cutout transparency when alpha < 128
+    bool transparent_bg = true;
 
     bool flip_h = false;
     bool flip_v = false;
-    int rotate_deg = 0;  // 0, 90, 180, 270
+    int rotate_deg = 0;
 
     double speed = 1.0;
-    int loop_limit = 0;  // 0 = infinite
+    int loop_limit = 0;
     double max_seconds = 0.0;
     bool has_time = false;
     double each_seconds = 0.0;
@@ -46,6 +46,52 @@ struct AppOptions {
     bool watch = false;
 
     int volume = 0;  // 0 = audio OFF by default (0..100)
+
+    // Color & filter effects
+    double brightness = 0.0;   // -1.0 .. 1.0
+    double darkness = 0.0;     // 0.0 .. 1.0
+    double contrast = 1.0;     // 0.0 .. 3.0+
+    double saturation = 1.0;   // 0.0 .. 3.0+
+    double hue_deg = 0.0;      // -360 .. 360
+    double value_mul = 1.0;    // HSV V multiplier
+    double sepia = 0.0;        // 0.0 .. 1.0
+    bool invert = false;
+    bool has_tint = false;
+    uint8_t tint_r = 0;
+    uint8_t tint_g = 0;
+    uint8_t tint_b = 0;
+    double tint_strength = 0.35;
+
+    // .igxc compilation / inspection
+    std::string compile_out;
+    bool inspect_igxc = false;
+
+    // Track CLI overrides when loading .igxc files
+    bool set_size = false;
+    bool set_keep = false;
+    bool set_zoom = false;
+    bool set_pos = false;
+    bool set_corner = false;
+    bool set_top = false;
+    bool set_ghost = false;
+    bool set_opacity = false;
+    bool set_bg = false;
+    bool set_fliph = false;
+    bool set_flipv = false;
+    bool set_rot = false;
+    bool set_speed = false;
+    bool set_loop = false;
+    bool set_time = false;
+    bool set_volume = false;
+    bool set_brightness = false;
+    bool set_darkness = false;
+    bool set_contrast = false;
+    bool set_saturation = false;
+    bool set_hue = false;
+    bool set_value_mul = false;
+    bool set_sepia = false;
+    bool set_invert = false;
+    bool set_tint = false;
 };
 
 struct RgbaFrame {
@@ -78,11 +124,25 @@ std::vector<uint8_t> resize_rgba_bilinear(const uint8_t* src, int src_w, int src
                                           int dst_w, int dst_h);
 
 void apply_transforms(RgbaFrame& frame, bool flip_h, bool flip_v, int rotate_deg);
+void apply_filters(RgbaFrame& frame, const AppOptions& opts);
 
 void compute_target_size(int nat_w, int nat_h, const AppOptions& opts,
                          int& out_w, int& out_h);
 
 MediaSource* open_media_source(const std::string& path, const AppOptions& opts,
                                std::string& err_msg);
+
+bool compile_to_igxc(const std::string& input_path, const std::string& output_path,
+                     const AppOptions& opts, std::string& err_msg);
+
+bool is_igxc_data(const std::vector<unsigned char>& buf);
+
+bool load_igxc_data(const std::vector<unsigned char>& buf,
+                    const AppOptions& cli_overrides,
+                    AppOptions& effective_opts,
+                    std::vector<unsigned char>& payload_out,
+                    std::string& source_ext_out,
+                    std::string& xml_out,
+                    std::string& err_msg);
 
 int run_platform_app(const AppOptions& opts);

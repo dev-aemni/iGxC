@@ -6,9 +6,9 @@ WIN_LDFLAGS ?= -static -lgdi32 -luser32
 
 TARGET = igxc
 WIN_TARGET = igxc.exe
-SRCS = main.cpp media.cpp window_x11.cpp
-WIN_SRCS = main.cpp media.cpp window_win32.cpp
-HEADERS = common.hpp stb_image.h nanosvg.h nanosvgrast.h
+SRCS = main.cpp media.cpp igxc_format.cpp window_x11.cpp
+WIN_SRCS = main.cpp media.cpp igxc_format.cpp window_win32.cpp
+HEADERS = common.hpp stb_image.h nanosvg.h nanosvgrast.h stb_image_write.h
 
 PREFIX ?= /usr/local
 BINDIR = $(PREFIX)/bin

@@ -1,6 +1,8 @@
 #include "common.hpp"
 
 #include <sys/stat.h>
+#include <unistd.h>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 
@@ -30,6 +32,136 @@ extern "C" {
 #define IGXC_NEW_CH_LAYOUT 0
 #endif
 #endif
+
+namespace {
+
+inline uint8_t clamp_u8(double v) {
+    if (v <= 0.0) return 0;
+    if (v >= 255.0) return 255;
+    return static_cast<uint8_t>(v + 0.5);
+}
+
+void rgb_to_hsv(double r, double g, double b, double& h, double& s, double& v) {
+    double mx = std::max(r, std::max(g, b));
+    double mn = std::min(r, std::min(g, b));
+    double d = mx - mn;
+    v = mx;
+    s = (mx > 1e-6) ? (d / mx) : 0.0;
+    if (d <= 1e-6) {
+        h = 0.0;
+    } else if (mx == r) {
+        h = 60.0 * std::fmod(((g - b) / d), 6.0);
+    } else if (mx == g) {
+        h = 60.0 * (((b - r) / d) + 2.0);
+    } else {
+        h = 60.0 * (((r - g) / d) + 4.0);
+    }
+    if (h < 0.0) h += 360.0;
+}
+
+void hsv_to_rgb(double h, double s, double v, double& r, double& g, double& b) {
+    h = std::fmod(h, 360.0);
+    if (h < 0.0) h += 360.0;
+    double c = v * s;
+    double x = c * (1.0 - std::fabs(std::fmod(h / 60.0, 2.0) - 1.0));
+    double m = v - c;
+    double r1 = 0, g1 = 0, b1 = 0;
+    if (h < 60.0) { r1 = c; g1 = x; }
+    else if (h < 120.0) { r1 = x; g1 = c; }
+    else if (h < 180.0) { g1 = c; b1 = x; }
+    else if (h < 240.0) { g1 = x; b1 = c; }
+    else if (h < 300.0) { r1 = x; b1 = c; }
+    else { r1 = c; b1 = x; }
+    r = r1 + m; g = g1 + m; b = b1 + m;
+}
+
+bool has_active_filters(const AppOptions& o) {
+    return (std::fabs(o.brightness) > 1e-4 ||
+            std::fabs(o.darkness) > 1e-4 ||
+            std::fabs(o.contrast - 1.0) > 1e-4 ||
+            std::fabs(o.saturation - 1.0) > 1e-4 ||
+            std::fabs(o.hue_deg) > 1e-4 ||
+            std::fabs(o.value_mul - 1.0) > 1e-4 ||
+            std::fabs(o.sepia) > 1e-4 ||
+            o.invert ||
+            o.has_tint);
+}
+
+}  // namespace
+
+void apply_filters(RgbaFrame& frame, const AppOptions& o) {
+    if (!has_active_filters(o)) return;
+
+    const bool do_hsv = (std::fabs(o.hue_deg) > 1e-4 ||
+                         std::fabs(o.saturation - 1.0) > 1e-4 ||
+                         std::fabs(o.value_mul - 1.0) > 1e-4);
+    const double dark_mul = std::max(0.0, 1.0 - o.darkness);
+    const double tr = o.tint_r / 255.0;
+    const double tg = o.tint_g / 255.0;
+    const double tb = o.tint_b / 255.0;
+    const double ts = std::max(0.0, std::min(1.0, o.tint_strength));
+
+    uint8_t* px = frame.pixels.data();
+    const size_t n = frame.pixels.size();
+    for (size_t i = 0; i < n; i += 4) {
+        double r = px[i + 0] / 255.0;
+        double g = px[i + 1] / 255.0;
+        double b = px[i + 2] / 255.0;
+
+        if (do_hsv) {
+            double h, s, v;
+            rgb_to_hsv(r, g, b, h, s, v);
+            h += o.hue_deg;
+            s = std::max(0.0, std::min(1.0, s * o.saturation));
+            v = std::max(0.0, std::min(1.0, v * o.value_mul));
+            hsv_to_rgb(h, s, v, r, g, b);
+        }
+
+        if (std::fabs(o.contrast - 1.0) > 1e-4) {
+            r = (r - 0.5) * o.contrast + 0.5;
+            g = (g - 0.5) * o.contrast + 0.5;
+            b = (b - 0.5) * o.contrast + 0.5;
+        }
+
+        if (std::fabs(o.brightness) > 1e-4) {
+            r += o.brightness;
+            g += o.brightness;
+            b += o.brightness;
+        }
+
+        if (std::fabs(o.darkness) > 1e-4) {
+            r *= dark_mul;
+            g *= dark_mul;
+            b *= dark_mul;
+        }
+
+        if (o.sepia > 1e-4) {
+            double sr = r * 0.393 + g * 0.769 + b * 0.189;
+            double sg = r * 0.349 + g * 0.686 + b * 0.168;
+            double sb = r * 0.272 + g * 0.534 + b * 0.131;
+            double sp = std::max(0.0, std::min(1.0, o.sepia));
+            r = r * (1.0 - sp) + sr * sp;
+            g = g * (1.0 - sp) + sg * sp;
+            b = b * (1.0 - sp) + sb * sp;
+        }
+
+        if (o.has_tint) {
+            r = r * (1.0 - ts) + tr * ts;
+            g = g * (1.0 - ts) + tg * ts;
+            b = b * (1.0 - ts) + tb * ts;
+        }
+
+        if (o.invert) {
+            r = 1.0 - r;
+            g = 1.0 - g;
+            b = 1.0 - b;
+        }
+
+        px[i + 0] = clamp_u8(r * 255.0);
+        px[i + 1] = clamp_u8(g * 255.0);
+        px[i + 2] = clamp_u8(b * 255.0);
+    }
+}
 
 std::vector<uint8_t> resize_rgba_bilinear(const uint8_t* src, int src_w, int src_h,
                                           int dst_w, int dst_h) {
@@ -267,6 +399,7 @@ public:
         frame.delay_ms = 100;
         frame.pixels = resize_rgba_bilinear(tmp.data(), rw, rh, unrot_w, unrot_h);
         apply_transforms(frame, opts.flip_h, opts.flip_v, opts.rotate_deg);
+        apply_filters(frame, opts);
         out = std::move(frame);
         return true;
     }
@@ -291,20 +424,19 @@ public:
 
     SDL_AudioDeviceID audio_dev = 0;
     bool sdl_audio_init = false;
+    std::string temp_file_to_delete;
 
     AppOptions opts;
     int nat_w = 0;
     int nat_h = 0;
     double fps = 30.0;
     double v_timebase = 1.0 / 30.0;
-    double last_pts_sec = 0.0;
     int64_t frame_idx = 0;
 
     std::chrono::steady_clock::time_point play_start;
     std::chrono::steady_clock::time_point pause_start;
     bool started = false;
     bool currently_paused = false;
-    bool eof_reached = false;
     double pending_pts = 0.0;
     bool has_pending_frame = false;
 
@@ -319,6 +451,7 @@ public:
         if (vdec) avcodec_free_context(&vdec);
         if (adec) avcodec_free_context(&adec);
         if (fmt) avformat_close_input(&fmt);
+        if (!temp_file_to_delete.empty()) std::remove(temp_file_to_delete.c_str());
     }
 
     bool init(const std::string& path, const AppOptions& o, std::string& err) {
@@ -365,11 +498,8 @@ public:
                 if (ac) {
                     adec = avcodec_alloc_context3(ac);
                     avcodec_parameters_to_context(adec, as->codecpar);
-                    if (avcodec_open2(adec, ac, nullptr) == 0) {
-                        setup_audio();
-                    } else {
-                        avcodec_free_context(&adec);
-                    }
+                    if (avcodec_open2(adec, ac, nullptr) == 0) setup_audio();
+                    else avcodec_free_context(&adec);
                 }
             }
         }
@@ -413,9 +543,7 @@ public:
         want.channels = 2;
         want.samples = 1024;
         audio_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-        if (audio_dev != 0) {
-            SDL_PauseAudioDevice(audio_dev, 0);
-        }
+        if (audio_dev != 0) SDL_PauseAudioDevice(audio_dev, 0);
     }
 
     void queue_audio_frame() {
@@ -443,15 +571,10 @@ public:
     void set_paused(bool paused) override {
         if (paused == currently_paused) return;
         currently_paused = paused;
-        if (audio_dev != 0) {
-            SDL_PauseAudioDevice(audio_dev, paused ? 1 : 0);
-        }
+        if (audio_dev != 0) SDL_PauseAudioDevice(audio_dev, paused ? 1 : 0);
         auto now = std::chrono::steady_clock::now();
-        if (paused) {
-            pause_start = now;
-        } else if (started) {
-            play_start += (now - pause_start);
-        }
+        if (paused) pause_start = now;
+        else if (started) play_start += (now - pause_start);
     }
 
     void reset_video() override {
@@ -459,11 +582,9 @@ public:
         avcodec_flush_buffers(vdec);
         if (adec) avcodec_flush_buffers(adec);
         if (audio_dev != 0) SDL_ClearQueuedAudio(audio_dev);
-        eof_reached = false;
         started = false;
         has_pending_frame = false;
         frame_idx = 0;
-        last_pts_sec = 0.0;
     }
 
     bool is_video() const override { return true; }
@@ -480,22 +601,14 @@ public:
         while (!has_pending_frame) {
             int r = avcodec_receive_frame(vdec, frame);
             if (r == 0) {
-                double pts = 0.0;
-                if (frame->pts != AV_NOPTS_VALUE) {
-                    pts = frame->pts * v_timebase;
-                } else {
-                    pts = static_cast<double>(frame_idx) / std::max(1.0, fps);
-                }
-                last_pts_sec = pts;
-                pending_pts = pts;
+                pending_pts = (frame->pts != AV_NOPTS_VALUE)
+                    ? (frame->pts * v_timebase)
+                    : (static_cast<double>(frame_idx) / std::max(1.0, fps));
                 frame_idx++;
                 has_pending_frame = true;
                 return true;
             }
-            if (r == AVERROR_EOF) {
-                eof_reached = true;
-                return false;
-            }
+            if (r == AVERROR_EOF) return false;
 
             if (av_read_frame(fmt, pkt) < 0) {
                 avcodec_send_packet(vdec, nullptr);
@@ -538,6 +651,7 @@ public:
         int dst_linesize[4] = {unrot_w * 4, 0, 0, 0};
         sws_scale(sws, frame->data, frame->linesize, 0, vdec->height, dst_data, dst_linesize);
         apply_transforms(out, opts.flip_h, opts.flip_v, opts.rotate_deg);
+        apply_filters(out, opts);
     }
 
     bool get_frame(int, int target_w, int target_h, RgbaFrame& out) override {
@@ -584,7 +698,7 @@ public:
 
 }  // namespace
 
-MediaSource* open_media_source(const std::string& path, const AppOptions& opts,
+MediaSource* open_media_source(const std::string& path, const AppOptions& opts_in,
                                std::string& err_msg) {
     std::vector<unsigned char> bytes;
     if (!read_all_bytes(path, bytes)) {
@@ -592,7 +706,20 @@ MediaSource* open_media_source(const std::string& path, const AppOptions& opts,
         return nullptr;
     }
 
-    if (is_svg_file(path, bytes)) {
+    AppOptions opts = opts_in;
+    std::string virtual_ext;
+    if (is_igxc_data(bytes)) {
+        std::vector<unsigned char> payload;
+        std::string xml_unused;
+        if (!load_igxc_data(bytes, opts_in, opts, payload, virtual_ext, xml_unused, err_msg)) {
+            return nullptr;
+        }
+        bytes = std::move(payload);
+    }
+
+    std::string check_name = virtual_ext.empty() ? path : ("embedded" + virtual_ext);
+
+    if (is_svg_file(check_name, bytes)) {
         std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         NSVGimage* svg = nsvgParse(const_cast<char*>(text.data()), "px", 96.0f);
         if (!svg || svg->width <= 0 || svg->height <= 0) {
@@ -635,6 +762,7 @@ MediaSource* open_media_source(const std::string& path, const AppOptions& opts,
             rf.pixels.resize(fbytes);
             std::memcpy(rf.pixels.data(), decoded + static_cast<size_t>(f) * fbytes, fbytes);
             apply_transforms(rf, opts.flip_h, opts.flip_v, opts.rotate_deg);
+            apply_filters(rf, opts);
             int d = (delays != nullptr) ? delays[f] : 100;
             if (frames_count > 1 && d <= 10) d = 100;
             rf.delay_ms = d;
@@ -650,8 +778,26 @@ MediaSource* open_media_source(const std::string& path, const AppOptions& opts,
     if (delays) stbi_image_free(delays);
 
 #ifndef _WIN32
+    std::string open_path = path;
+    std::string temp_created;
+    if (!virtual_ext.empty()) {
+        const char* td = std::getenv("TMPDIR");
+        std::string tmp_dir = td ? td : "/tmp";
+        temp_created = tmp_dir + "/igxc_tmp_" + std::to_string(getpid()) + virtual_ext;
+        std::ofstream tf(temp_created, std::ios::binary);
+        if (!tf) {
+            err_msg = "Failed creating temp video file.";
+            return nullptr;
+        }
+        tf.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+        tf.close();
+        open_path = temp_created;
+    }
+
     auto* vsrc = new FfmpegVideoSource();
-    if (vsrc->init(path, opts, err_msg)) {
+    vsrc->temp_file_to_delete = temp_created;
+    if (vsrc->init(open_path, opts, err_msg)) {
         return vsrc;
     }
     delete vsrc;

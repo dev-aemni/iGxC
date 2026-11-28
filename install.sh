@@ -22,6 +22,7 @@ fi
 [ -f stb_image.h ] || curl -LO https://raw.githubusercontent.com/nothings/stb/master/stb_image.h
 [ -f nanosvg.h ] || curl -LO https://raw.githubusercontent.com/memononen/nanosvg/master/src/nanosvg.h
 [ -f nanosvgrast.h ] || curl -LO https://raw.githubusercontent.com/memononen/nanosvg/master/src/nanosvgrast.h
+[ -f stb_image_write.h ] || curl -LO https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h
 
 make clean && make
 

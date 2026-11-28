@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "common.hpp"
 
+#include <fstream>
 #include <iostream>
 #include <memory>
 
@@ -31,6 +32,23 @@ BOOL WINAPI ctrl_handler(DWORD t) {
         return TRUE;
     }
     return FALSE;
+}
+
+AppOptions resolve_effective_opts(const std::string& path, const AppOptions& base) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return base;
+    std::streamsize sz = f.tellg();
+    if (sz < 21) return base;
+    f.seekg(0, std::ios::beg);
+    std::vector<unsigned char> buf(static_cast<size_t>(sz));
+    if (!f.read(reinterpret_cast<char*>(buf.data()), sz)) return base;
+    if (!is_igxc_data(buf)) return base;
+
+    AppOptions eff = base;
+    std::vector<unsigned char> p;
+    std::string ext, xml, err;
+    if (load_igxc_data(buf, base, eff, p, ext, xml, err)) return eff;
+    return base;
 }
 
 void build_win_frames(WinState& st) {
@@ -139,23 +157,23 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int run_platform_app(const AppOptions& opts) {
+int run_platform_app(const AppOptions& cli_opts) {
     WinState st;
-    st.opts = opts;
+    st.opts = resolve_effective_opts(cli_opts.files[0], cli_opts);
     std::string err;
-    st.media.reset(open_media_source(opts.files[0], opts, err));
+    st.media.reset(open_media_source(cli_opts.files[0], st.opts, err));
     if (!st.media) { std::cerr << "Error: " << err << "\n"; return 1; }
-    compute_target_size(st.media->natural_width(), st.media->natural_height(), opts, st.win_w, st.win_h);
+    compute_target_size(st.media->natural_width(), st.media->natural_height(), st.opts, st.win_w, st.win_h);
     build_win_frames(st);
 
-    int x = opts.has_pos ? opts.pos_x : 100;
-    int y = opts.has_pos ? opts.pos_y : 100;
+    int x = st.opts.has_pos ? st.opts.pos_x : 100;
+    int y = st.opts.has_pos ? st.opts.pos_y : 100;
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    if (!opts.has_pos && !opts.corner.empty()) {
-        if (opts.corner == "tr") { x = sw - st.win_w; y = 0; }
-        else if (opts.corner == "bl") { x = 0; y = sh - st.win_h; }
-        else if (opts.corner == "br") { x = sw - st.win_w; y = sh - st.win_h; }
-        else if (opts.corner == "center") { x = (sw - st.win_w) / 2; y = (sh - st.win_h) / 2; }
+    if (!st.opts.has_pos && !st.opts.corner.empty()) {
+        if (st.opts.corner == "tr") { x = sw - st.win_w; y = 0; }
+        else if (st.opts.corner == "bl") { x = 0; y = sh - st.win_h; }
+        else if (st.opts.corner == "br") { x = sw - st.win_w; y = sh - st.win_h; }
+        else if (st.opts.corner == "center") { x = (sw - st.win_w) / 2; y = (sh - st.win_h) / 2; }
     }
 
     HINSTANCE hi = GetModuleHandleA(nullptr);
@@ -167,8 +185,8 @@ int run_platform_app(const AppOptions& opts) {
     RegisterClassA(&wc);
 
     DWORD ex = WS_EX_TOOLWINDOW | WS_EX_LAYERED;
-    if (opts.always_on_top) ex |= WS_EX_TOPMOST;
-    if (opts.ghost) ex |= WS_EX_TRANSPARENT;
+    if (st.opts.always_on_top) ex |= WS_EX_TOPMOST;
+    if (st.opts.ghost) ex |= WS_EX_TRANSPARENT;
 
     HWND hwnd = CreateWindowExA(ex, wc.lpszClassName, "iGxC", WS_POPUP | WS_VISIBLE,
                                 x, y, st.win_w, st.win_h, nullptr, nullptr, hi, &st);
@@ -178,7 +196,7 @@ int run_platform_app(const AppOptions& opts) {
     render_win(hwnd, st);
 
     if (st.frames_bgra.size() > 1) SetTimer(hwnd, 1, static_cast<UINT>(st.delays_ms[0]), nullptr);
-    if (opts.has_time) SetTimer(hwnd, 2, static_cast<UINT>(std::max(1.0, opts.max_seconds * 1000.0)), nullptr);
+    if (st.opts.has_time) SetTimer(hwnd, 2, static_cast<UINT>(std::max(1.0, st.opts.max_seconds * 1000.0)), nullptr);
 
     MSG msg;
     while (GetMessageA(&msg, nullptr, 0, 0) > 0) {
