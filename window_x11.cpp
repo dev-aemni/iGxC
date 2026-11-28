@@ -361,9 +361,9 @@ int run_platform_app(const AppOptions& opts) {
                         drag_ry = ev.xbutton.y_root;
                     }
                 } else if (ev.xbutton.button == Button4) {
-                    apply_resize(1.1);
+                    if (opts.allow_zoom) apply_resize(1.1);
                 } else if (ev.xbutton.button == Button5) {
-                    apply_resize(0.9);
+                    if (opts.allow_zoom) apply_resize(0.9);
                 }
             } else if (ev.type == MotionNotify && dragging) {
                 XEvent latest = ev;
@@ -389,9 +389,9 @@ int run_platform_app(const AppOptions& opts) {
                     cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size());
                     need_redraw = true;
                 } else if (ks == XK_plus || ks == XK_equal || ks == XK_KP_Add) {
-                    apply_resize(1.1);
+                    if (opts.allow_zoom) apply_resize(1.1);
                 } else if (ks == XK_minus || ks == XK_KP_Subtract) {
-                    apply_resize(0.9);
+                    if (opts.allow_zoom) apply_resize(0.9);
                 }
             }
         }

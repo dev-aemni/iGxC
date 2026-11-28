@@ -14,6 +14,9 @@ struct AppOptions {
     int req_h = 0;
     bool has_size = false;
     bool keep_aspect = false;
+    bool is_ratio = false;
+    bool allow_zoom = false;
+    double zoom_factor = 1.0;
 
     bool has_pos = false;
     int pos_x = 0;

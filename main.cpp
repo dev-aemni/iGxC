@@ -1,4 +1,6 @@
 #include "common.hpp"
+#include <sys/stat.h>
+#include <cctype>
 #include <iostream>
 #include <string>
 
@@ -19,6 +21,22 @@ bool parse_pair(const std::string& s, int& a, int& b, bool allow_zero) {
     return true;
 }
 
+bool parse_size_arg(const std::string& s, int& w, int& h, bool& is_ratio) {
+    size_t colon = s.find(':');
+    if (colon != std::string::npos) {
+        try {
+            w = std::stoi(s.substr(0, colon));
+            h = std::stoi(s.substr(colon + 1));
+        } catch (...) {
+            return false;
+        }
+        is_ratio = true;
+        return (w > 0 && h > 0);
+    }
+    is_ratio = false;
+    return parse_pair(s, w, h, true);
+}
+
 bool parse_hex_color(const std::string& s, uint8_t& r, uint8_t& g, uint8_t& b) {
     std::string h = (!s.empty() && s[0] == '#') ? s.substr(1) : s;
     if (h.size() != 6) return false;
@@ -36,10 +54,11 @@ bool parse_hex_color(const std::string& s, uint8_t& r, uint8_t& g, uint8_t& b) {
 void print_usage(const char* prog) {
     std::cerr
         << "Usage:\n  " << prog << " <file1> [file2 ...] [options]\n\n"
-        << "Supported: GIF, MP4/MKV/WEBM/MOV, SVG, PNG, JPG/JPE/JPEG, BMP, TGA, WEBP\n\n"
+        << "Supported: GIF, MP4/MKV/WEBM/MOV, SVG, PNG, JPG/JPE/JPEG, BMP, PPM/PGM/PBM, TGA, WEBP\n\n"
         << "Options:\n"
-        << "  -size WxH       Resize (use 250x0 or 0x400 to auto-keep aspect)\n"
+        << "  -size WxH|W:H   Resize (e.g. 250x400, 250x0, or ratio 9:16)\n"
         << "  -keep           Keep aspect ratio within -size WxH\n"
+        << "  -zoom [true|N]  Enable +/- & wheel zoom (OFF by default; optional scale N)\n"
         << "  -pos XxY        Start window at X,Y\n"
         << "  -corner POS     Snap to tl, tr, bl, br, or center\n"
         << "  -top            Always on top\n"
@@ -55,7 +74,7 @@ void print_usage(const char* prog) {
         << "  -watch          Auto-reload when file changes on disk\n"
         << "  -volume 0..100  Video audio volume (default 0 = off)\n\n"
         << "Controls (click window first):\n"
-        << "  Drag: move | Space: pause | Left/Right: step | +/- or Wheel: zoom | Ctrl+C: close\n";
+        << "  Drag: move | Space: pause | Left/Right: step | +/- or Wheel (with -zoom): zoom | Ctrl+C: close\n";
 }
 
 }  // namespace
@@ -77,13 +96,40 @@ int main(int argc, char* argv[]) {
             print_usage(argv[0]);
             return 0;
         } else if (arg == "-size") {
-            if (!need("-size") || !parse_pair(argv[++i], opts.req_w, opts.req_h, true)) {
-                std::cerr << "Error: invalid -size (expected WxH, e.g. 250x400 or 250x0).\n";
+            if (!need("-size") || !parse_size_arg(argv[++i], opts.req_w, opts.req_h, opts.is_ratio)) {
+                std::cerr << "Error: invalid -size (expected WxH, 250x0, or ratio 9:16).\n";
                 return 1;
             }
             opts.has_size = true;
         } else if (arg == "-keep") {
             opts.keep_aspect = true;
+        } else if (arg == "-zoom") {
+            opts.allow_zoom = true;
+            if (i + 1 < argc) {
+                std::string v = argv[i + 1];
+                std::string low = v;
+                for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low == "true" || low == "on" || low == "yes") {
+                    opts.allow_zoom = true;
+                    ++i;
+                } else if (low == "false" || low == "off" || low == "no" || low == "0") {
+                    opts.allow_zoom = false;
+                    ++i;
+                } else {
+                    struct stat st{};
+                    if (stat(v.c_str(), &st) != 0) {
+                        try {
+                            size_t idx = 0;
+                            double z = std::stod(v, &idx);
+                            if (idx == v.size() && z > 0.0) {
+                                opts.zoom_factor = z;
+                                ++i;
+                            }
+                        } catch (...) {
+                        }
+                    }
+                }
+            }
         } else if (arg == "-pos") {
             if (!need("-pos") || !parse_pair(argv[++i], opts.pos_x, opts.pos_y, false)) {
                 std::cerr << "Error: invalid -pos (expected XxY).\n";

@@ -107,7 +107,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (st && wp == VK_SPACE) { st->paused = !st->paused; return 0; }
             break;
         case WM_MOUSEWHEEL:
-            if (st) {
+            if (st && st->opts.allow_zoom) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wp);
                 double f = (delta > 0) ? 1.1 : 0.9;
                 st->win_w = std::max(16, static_cast<int>(st->win_w * f));

@@ -137,32 +137,37 @@ void compute_target_size(int nat_w, int nat_h, const AppOptions& opts,
     if (!opts.has_size) {
         out_w = nat_w;
         out_h = nat_h;
-        return;
-    }
-
-    int rw = opts.req_w;
-    int rh = opts.req_h;
-
-    if (rw > 0 && rh <= 0) {
-        out_w = rw;
-        out_h = std::max(1, static_cast<int>(std::round(static_cast<double>(rw) * nat_h / nat_w)));
-        return;
-    }
-    if (rh > 0 && rw <= 0) {
-        out_h = rh;
-        out_w = std::max(1, static_cast<int>(std::round(static_cast<double>(rh) * nat_w / nat_h)));
-        return;
-    }
-
-    if (opts.keep_aspect) {
-        double sx = static_cast<double>(rw) / nat_w;
-        double sy = static_cast<double>(rh) / nat_h;
-        double s = std::min(sx, sy);
-        out_w = std::max(1, static_cast<int>(std::round(nat_w * s)));
-        out_h = std::max(1, static_cast<int>(std::round(nat_h * s)));
+    } else if (opts.is_ratio) {
+        double rw = static_cast<double>(opts.req_w);
+        double rh = static_cast<double>(opts.req_h);
+        double scale = std::min(static_cast<double>(nat_w) / rw,
+                                static_cast<double>(nat_h) / rh);
+        out_w = std::max(1, static_cast<int>(std::round(rw * scale)));
+        out_h = std::max(1, static_cast<int>(std::round(rh * scale)));
     } else {
-        out_w = rw;
-        out_h = rh;
+        int rw = opts.req_w;
+        int rh = opts.req_h;
+        if (rw > 0 && rh <= 0) {
+            out_w = rw;
+            out_h = std::max(1, static_cast<int>(std::round(static_cast<double>(rw) * nat_h / nat_w)));
+        } else if (rh > 0 && rw <= 0) {
+            out_h = rh;
+            out_w = std::max(1, static_cast<int>(std::round(static_cast<double>(rh) * nat_w / nat_h)));
+        } else if (opts.keep_aspect) {
+            double sx = static_cast<double>(rw) / nat_w;
+            double sy = static_cast<double>(rh) / nat_h;
+            double s = std::min(sx, sy);
+            out_w = std::max(1, static_cast<int>(std::round(nat_w * s)));
+            out_h = std::max(1, static_cast<int>(std::round(nat_h * s)));
+        } else {
+            out_w = rw;
+            out_h = rh;
+        }
+    }
+
+    if (opts.zoom_factor != 1.0 && opts.zoom_factor > 0.0) {
+        out_w = std::max(1, static_cast<int>(std::round(out_w * opts.zoom_factor)));
+        out_h = std::max(1, static_cast<int>(std::round(out_h * opts.zoom_factor)));
     }
 }
 
