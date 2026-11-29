@@ -12,7 +12,7 @@ UNIX_LDFLAGS = -L$(SDL3_UNIX)/lib -Wl,-rpath,$(SDL3_UNIX)/lib -lSDL3 \
 
 WIN_CFLAGS = -I$(SDL3_WIN)/include
 WIN_LDFLAGS = -L$(SDL3_WIN)/lib -static -lSDL3 -luser32 -lgdi32 -lwinmm \
-	-limm32 -lole32 -loleaut32 -lversion -luuid -ladvapi32 -lsetupapi -lshell32
+	-limm32 -lole32 -loleaut32 -lversion -luuid -ladvapi32 -lhid -lsetupapi -lshell32
 
 TARGET = iGxC
 WIN_TARGET = iGxC.exe
