@@ -59,32 +59,8 @@ AppOptions resolve_effective_opts_sdl(const std::string& path, const AppOptions&
     return base;
 }
 
-void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts,
-                     bool allow_fb_transparent, bool use_win_colorkey) {
-    if (allow_fb_transparent && opts.transparent_bg && !opts.has_bg) return;
-
-    if (use_win_colorkey && opts.transparent_bg && !opts.has_bg) {
-        for (size_t i = 0; i < rf.pixels.size(); i += 4) {
-            uint8_t a = rf.pixels[i + 3];
-            if (a < 128) {
-                rf.pixels[i + 0] = 1;
-                rf.pixels[i + 1] = 2;
-                rf.pixels[i + 2] = 3;
-                rf.pixels[i + 3] = 255;
-            } else {
-                uint8_t r = static_cast<uint8_t>((rf.pixels[i + 0] * a) / 255);
-                uint8_t g = static_cast<uint8_t>((rf.pixels[i + 1] * a) / 255);
-                uint8_t b = static_cast<uint8_t>((rf.pixels[i + 2] * a) / 255);
-                if (r == 1 && g == 2 && b == 3) b = 4;
-                rf.pixels[i + 0] = r;
-                rf.pixels[i + 1] = g;
-                rf.pixels[i + 2] = b;
-                rf.pixels[i + 3] = 255;
-            }
-        }
-        return;
-    }
-
+void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts, bool allow_transparent) {
+    if (allow_transparent && opts.transparent_bg && !opts.has_bg) return;
     uint8_t br = opts.has_bg ? opts.bg_r : 0;
     uint8_t bg = opts.has_bg ? opts.bg_g : 0;
     uint8_t bb = opts.has_bg ? opts.bg_b : 0;
@@ -97,6 +73,47 @@ void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts,
     }
 }
 
+#ifdef _WIN32
+void draw_win32_layered(HWND hwnd, const RgbaFrame& rf, float opacity) {
+    if (!hwnd || rf.width <= 0 || rf.height <= 0) return;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = rf.width;
+    bmi.bmiHeader.biHeight = -rf.height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC hdc_screen = GetDC(nullptr);
+    HDC hdc_mem = CreateCompatibleDC(hdc_screen);
+    void* bits = nullptr;
+    HBITMAP hbmp = CreateDIBSection(hdc_screen, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (hbmp && bits) {
+        auto* dst = static_cast<uint8_t*>(bits);
+        const uint8_t* src = rf.pixels.data();
+        const size_t total = static_cast<size_t>(rf.width) * rf.height * 4;
+        for (size_t i = 0; i < total; i += 4) {
+            uint8_t a = src[i + 3];
+            dst[i + 0] = static_cast<uint8_t>((src[i + 2] * a) / 255);
+            dst[i + 1] = static_cast<uint8_t>((src[i + 1] * a) / 255);
+            dst[i + 2] = static_cast<uint8_t>((src[i + 0] * a) / 255);
+            dst[i + 3] = a;
+        }
+        HGDIOBJ old = SelectObject(hdc_mem, hbmp);
+        SIZE sz{rf.width, rf.height};
+        POINT src_pt{0, 0};
+        BLENDFUNCTION bf{AC_SRC_OVER, 0,
+                         static_cast<BYTE>(std::max(0.0f, std::min(1.0f, opacity)) * 255.0f),
+                         AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd, hdc_screen, nullptr, &sz, hdc_mem, &src_pt, 0, &bf, ULW_ALPHA);
+        SelectObject(hdc_mem, old);
+    }
+    if (hbmp) DeleteObject(hbmp);
+    DeleteDC(hdc_mem);
+    ReleaseDC(nullptr, hdc_screen);
+}
+#endif
+
 bool frame_has_cutout(const RgbaFrame& rf) {
     for (size_t i = 3; i < rf.pixels.size(); i += 4) {
         if (rf.pixels[i] < 128) return true;
@@ -105,9 +122,9 @@ bool frame_has_cutout(const RgbaFrame& rf) {
 }
 
 void apply_x11_cutout_shape(SDL_Window* win, const RgbaFrame& rf,
-                            const AppOptions& opts, bool& was_shaped) {
+                            const AppOptions& opts, bool is_x11_drv, bool& was_shaped) {
 #if !defined(_WIN32) && defined(IGXC_USE_SDL3)
-    if (!(opts.transparent_bg && !opts.has_bg)) return;
+    if (!is_x11_drv || !(opts.transparent_bg && !opts.has_bg)) return;
     bool need_shape = frame_has_cutout(rf);
     if (!need_shape && !was_shaped) return;
 
@@ -118,6 +135,9 @@ void apply_x11_cutout_shape(SDL_Window* win, const RgbaFrame& rf,
         SDL_GetNumberProperty(SDL_GetWindowProperties(win),
                               SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
     if (!xdpy || !xwin) return;
+    int ev_base = 0, err_base = 0;
+    if (!XShapeQueryExtension(xdpy, &ev_base, &err_base)) return;
+
     if (!need_shape) {
         XShapeCombineMask(xdpy, xwin, ShapeBounding, 0, 0, None, ShapeSet);
         was_shaped = false;
@@ -142,7 +162,7 @@ void apply_x11_cutout_shape(SDL_Window* win, const RgbaFrame& rf,
         was_shaped = true;
     }
 #else
-    (void)win; (void)rf; (void)opts; (void)was_shaped;
+    (void)win; (void)rf; (void)opts; (void)is_x11_drv; (void)was_shaped;
 #endif
 }
 
@@ -164,6 +184,9 @@ int run_sdl_app(const AppOptions& cli_opts) {
 
     if (!already_init) {
         SDL_SetMainReady();
+#ifdef __ANDROID__
+        SDL_SetHint("SDL_VIDEO_DRIVER", "x11");
+#endif
         if (compat_mode) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #ifdef IGXC_USE_SDL3
         if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -202,11 +225,11 @@ int run_sdl_app(const AppOptions& cli_opts) {
     }
 
 #ifdef _WIN32
+    const bool use_win_layered_alpha = (opts.transparent_bg && !opts.has_bg);
     const bool use_fb_transparent = false;
-    const bool use_win_colorkey = (opts.transparent_bg && !opts.has_bg);
 #else
+    const bool use_win_layered_alpha = false;
     const bool use_fb_transparent = (!compat_mode && opts.transparent_bg && !opts.has_bg);
-    const bool use_win_colorkey = false;
 #endif
 
 #ifdef IGXC_USE_SDL3
@@ -227,25 +250,25 @@ int run_sdl_app(const AppOptions& cli_opts) {
         return 1;
     }
 
-#if defined(_WIN32) && defined(IGXC_USE_SDL3)
-    {
-        HWND hwnd = static_cast<HWND>(
-            SDL_GetPointerProperty(SDL_GetWindowProperties(win),
-                                   SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-        if (hwnd) {
-            LONG ex = GetWindowLongA(hwnd, GWL_EXSTYLE);
-            ex |= WS_EX_TOOLWINDOW;
-            if (use_win_colorkey || opts.opacity < 0.999f) ex |= WS_EX_LAYERED;
-            if (opts.ghost) ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
-            SetWindowLongA(hwnd, GWL_EXSTYLE, ex);
+    const char* vdrv = SDL_GetCurrentVideoDriver();
+    const bool is_x11_drv = (vdrv && std::strcmp(vdrv, "x11") == 0);
 
-            BYTE alpha_byte = static_cast<BYTE>(std::max(0.0f, std::min(1.0f, opts.opacity)) * 255.0f);
-            if (use_win_colorkey) {
-                SetLayeredWindowAttributes(hwnd, RGB(1, 2, 3), alpha_byte,
-                                           LWA_COLORKEY | (opts.opacity < 0.999f ? LWA_ALPHA : 0));
-            } else if (opts.opacity < 0.999f) {
-                SetLayeredWindowAttributes(hwnd, 0, alpha_byte, LWA_ALPHA);
-            }
+#ifdef _WIN32
+    HWND win_hwnd = nullptr;
+#ifdef IGXC_USE_SDL3
+    win_hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(win),
+                               SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+#endif
+    if (win_hwnd) {
+        LONG ex = GetWindowLongA(win_hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_TOOLWINDOW;
+        if (use_win_layered_alpha || opts.opacity < 0.999f || opts.ghost) ex |= WS_EX_LAYERED;
+        if (opts.ghost) ex |= WS_EX_TRANSPARENT;
+        SetWindowLongA(win_hwnd, GWL_EXSTYLE, ex);
+        if (!use_win_layered_alpha && opts.opacity < 0.999f) {
+            BYTE ab = static_cast<BYTE>(std::max(0.0f, std::min(1.0f, opts.opacity)) * 255.0f);
+            SetLayeredWindowAttributes(win_hwnd, 0, ab, LWA_ALPHA);
         }
     }
 #else
@@ -254,22 +277,24 @@ int run_sdl_app(const AppOptions& cli_opts) {
     }
 #endif
 
+    SDL_Renderer* ren = nullptr;
+    if (!use_win_layered_alpha) {
 #ifdef IGXC_USE_SDL3
-    SDL_Renderer* ren = compat_mode ? SDL_CreateRenderer(win, "software") : SDL_CreateRenderer(win, nullptr);
-    if (!ren) ren = SDL_CreateRenderer(win, "software");
+        ren = compat_mode ? SDL_CreateRenderer(win, "software") : SDL_CreateRenderer(win, nullptr);
+        if (!ren) ren = SDL_CreateRenderer(win, "software");
 #else
-    SDL_Renderer* ren = compat_mode
-        ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE)
-        : SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+        ren = compat_mode
+            ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE)
+            : SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+        if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
 #endif
-
-    if (!ren) {
-        std::cerr << "Error: SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
-        SDL_DestroyWindow(win);
-        if (!already_init) SDL_Quit();
-        return 1;
+        if (!ren) {
+            std::cerr << "Error: SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
+            SDL_DestroyWindow(win);
+            if (!already_init) SDL_Quit();
+            return 1;
+        }
     }
 
     SDL_ShowWindow(win);
@@ -291,26 +316,32 @@ int run_sdl_app(const AppOptions& cli_opts) {
         for (int i = 0; i < n; ++i) {
             media->get_frame(i, win_w, win_h, cache[static_cast<size_t>(i)]);
             raw_alpha_cache[static_cast<size_t>(i)] = cache[static_cast<size_t>(i)];
-            compose_rgba_bg(cache[static_cast<size_t>(i)], opts, use_fb_transparent, use_win_colorkey);
+            compose_rgba_bg(cache[static_cast<size_t>(i)], opts, use_fb_transparent || use_win_layered_alpha);
             cache[static_cast<size_t>(i)].delay_ms =
                 std::max(10, static_cast<int>(cache[static_cast<size_t>(i)].delay_ms / opts.speed));
         }
     };
 
     auto upload_and_draw = [&](const RgbaFrame& rf, const RgbaFrame* alpha_rf) {
-        if (alpha_rf) apply_x11_cutout_shape(win, *alpha_rf, opts, was_shaped);
+#ifdef _WIN32
+        if (use_win_layered_alpha && win_hwnd) {
+            draw_win32_layered(win_hwnd, alpha_rf ? *alpha_rf : rf, opts.opacity);
+            return;
+        }
+#endif
+        if (alpha_rf) apply_x11_cutout_shape(win, *alpha_rf, opts, is_x11_drv, was_shaped);
+        if (!ren) return;
         if (!tex || tex_w != rf.width || tex_h != rf.height) {
             if (tex) SDL_DestroyTexture(tex);
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
                                     rf.width, rf.height);
-            if (tex) SDL_SetTextureBlendMode(tex, use_win_colorkey ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+            if (tex) SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
             tex_w = rf.width;
             tex_h = rf.height;
         }
         if (tex) {
             SDL_UpdateTexture(tex, nullptr, rf.pixels.data(), rf.width * 4);
-            if (use_win_colorkey) SDL_SetRenderDrawColor(ren, 1, 2, 3, 255);
-            else if (use_fb_transparent) SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
+            if (use_fb_transparent) SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
             else SDL_SetRenderDrawColor(ren, opts.bg_r, opts.bg_g, opts.bg_b, 255);
             SDL_RenderClear(ren);
 #ifdef IGXC_USE_SDL3
@@ -402,7 +433,7 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 else if (ev.wheel.y < 0) apply_resize(0.9);
             } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode k = ev.key.key;
-                if ((ev.key.mod & SDL_KMOD_CTRL) && k == SDLK_C) running = false;
+                if (k == SDLK_C) running = false;
                 else if (k == SDLK_SPACE) { paused = !paused; media->set_paused(paused); next_frame_at = clock::now(); }
                 else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx + 1) % static_cast<int>(cache.size()); need_redraw = true; }
                 else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size()); need_redraw = true; }
@@ -426,7 +457,7 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 else if (ev.wheel.y < 0) apply_resize(0.9);
             } else if (ev.type == SDL_KEYDOWN) {
                 SDL_Keycode k = ev.key.keysym.sym;
-                if ((ev.key.keysym.mod & KMOD_CTRL) && k == SDLK_c) running = false;
+                if (k == SDLK_c) running = false;
                 else if (k == SDLK_SPACE) { paused = !paused; media->set_paused(paused); next_frame_at = clock::now(); }
                 else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx + 1) % static_cast<int>(cache.size()); need_redraw = true; }
                 else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size()); need_redraw = true; }
@@ -487,7 +518,7 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 }
             }
             if (got_new) {
-                compose_rgba_bg(vf, opts, use_fb_transparent, use_win_colorkey);
+                compose_rgba_bg(vf, opts, use_fb_transparent || use_win_layered_alpha);
                 last_video_frame = std::move(vf);
                 need_redraw = true;
             }
@@ -523,7 +554,7 @@ int run_sdl_app(const AppOptions& cli_opts) {
     }
 
     if (tex) SDL_DestroyTexture(tex);
-    SDL_DestroyRenderer(ren);
+    if (ren) SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     if (!already_init) {
 #ifdef IGXC_USE_SDL3

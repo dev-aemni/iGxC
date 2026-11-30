@@ -121,7 +121,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_NCHITTEST:
             return (st && st->opts.ghost) ? HTTRANSPARENT : HTCAPTION;
         case WM_KEYDOWN:
-            if (wp == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) { DestroyWindow(hwnd); return 0; }
+            if (wp == 'C') { DestroyWindow(hwnd); return 0; }
             if (st && wp == VK_SPACE) { st->paused = !st->paused; return 0; }
             break;
         case WM_MOUSEWHEEL:

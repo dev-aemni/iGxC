@@ -98,6 +98,9 @@ int run_sdl_gui(AppOptions opts) {
     }
 
     SDL_SetMainReady();
+#ifdef __ANDROID__
+    SDL_SetHint("SDL_VIDEO_DRIVER", "x11");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::cerr << "Error: SDL_Init failed: " << SDL_GetError() << "\n";
         return 1;

@@ -376,7 +376,7 @@ int run_platform_app(const AppOptions& opts) {
                 dragging = false;
             } else if (ev.type == KeyPress) {
                 KeySym ks = XLookupKeysym(&ev.xkey, 0);
-                if ((ev.xkey.state & ControlMask) && (ks == XK_c || ks == XK_C)) {
+                if (ks == XK_c || ks == XK_C) {
                     running = false;
                 } else if (ks == XK_space) {
                     paused = !paused;
