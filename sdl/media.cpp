@@ -25,6 +25,7 @@ extern "C" {
 }
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 
 #if LIBAVUTIL_VERSION_MAJOR >= 58 || (LIBAVUTIL_VERSION_MAJOR == 57 && LIBAVUTIL_VERSION_MINOR >= 28)
 #define IGXC_NEW_CH_LAYOUT 1
@@ -500,6 +501,7 @@ public:
     }
 
     void setup_audio() {
+        SDL_SetMainReady();
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
         sdl_audio_init = true;
 
