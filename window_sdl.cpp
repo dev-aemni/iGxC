@@ -7,6 +7,14 @@
 #include <SDL2/SDL.h>
 #endif
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#elif defined(IGXC_USE_SDL3)
+#include <X11/Xlib.h>
+#include <X11/extensions/shape.h>
+#endif
+
 #include <sys/stat.h>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +23,17 @@
 #include <memory>
 
 namespace {
+
+bool is_running_in_wine_or_android() {
+#ifdef __ANDROID__
+    return true;
+#elif defined(_WIN32)
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    return (ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr);
+#else
+    return false;
+#endif
+}
 
 time_t get_mtime_sdl(const std::string& path) {
     struct stat st{};
@@ -43,8 +62,8 @@ SDL_HitTestResult SDLCALL sdl_hit_test_cb(SDL_Window*, const SDL_Point*, void* d
     return (opts && opts->ghost) ? SDL_HITTEST_NORMAL : SDL_HITTEST_DRAGGABLE;
 }
 
-void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts) {
-    if (opts.transparent_bg && !opts.has_bg) return;
+void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts, bool allow_transparent) {
+    if (allow_transparent && opts.transparent_bg && !opts.has_bg) return;
     uint8_t br = opts.has_bg ? opts.bg_r : 0;
     uint8_t bg = opts.has_bg ? opts.bg_g : 0;
     uint8_t bb = opts.has_bg ? opts.bg_b : 0;
@@ -55,6 +74,94 @@ void compose_rgba_bg(RgbaFrame& rf, const AppOptions& opts) {
         rf.pixels[i + 2] = static_cast<uint8_t>((rf.pixels[i + 2] * a + bb * (255 - a)) / 255);
         rf.pixels[i + 3] = 255;
     }
+}
+
+bool frame_has_cutout(const RgbaFrame& rf) {
+    for (size_t i = 3; i < rf.pixels.size(); i += 4) {
+        if (rf.pixels[i] < 128) return true;
+    }
+    return false;
+}
+
+void apply_window_cutout_shape(SDL_Window* win, const RgbaFrame& rf,
+                               const AppOptions& opts, bool& was_shaped) {
+    if (!(opts.transparent_bg && !opts.has_bg)) return;
+    bool need_shape = frame_has_cutout(rf);
+    if (!need_shape && !was_shaped) return;
+
+#if defined(_WIN32) && defined(IGXC_USE_SDL3)
+    HWND hwnd = static_cast<HWND>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(win),
+                               SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    if (!hwnd) return;
+    if (!need_shape) {
+        SetWindowRgn(hwnd, nullptr, TRUE);
+        was_shaped = false;
+        return;
+    }
+    std::vector<RECT> rects;
+    const int w = rf.width, h = rf.height;
+    for (int y = 0; y < h; ++y) {
+        int x = 0;
+        while (x < w) {
+            while (x < w && rf.pixels[(static_cast<size_t>(y) * w + x) * 4 + 3] < 128) ++x;
+            if (x >= w) break;
+            int x0 = x;
+            while (x < w && rf.pixels[(static_cast<size_t>(y) * w + x) * 4 + 3] >= 128) ++x;
+            RECT r{x0, y, x, y + 1};
+            rects.push_back(r);
+        }
+    }
+    if (rects.empty()) {
+        SetWindowRgn(hwnd, CreateRectRgn(0, 0, 0, 0), TRUE);
+    } else {
+        size_t sz = sizeof(RGNDATAHEADER) + rects.size() * sizeof(RECT);
+        std::vector<uint8_t> buf(sz);
+        auto* rd = reinterpret_cast<RGNDATA*>(buf.data());
+        rd->rdh.dwSize = sizeof(RGNDATAHEADER);
+        rd->rdh.iType = RDH_RECTANGLES;
+        rd->rdh.nCount = static_cast<DWORD>(rects.size());
+        rd->rdh.nRgnSize = static_cast<DWORD>(rects.size() * sizeof(RECT));
+        rd->rdh.rcBound = RECT{0, 0, w, h};
+        std::memcpy(rd->Buffer, rects.data(), rects.size() * sizeof(RECT));
+        HRGN hrgn = ExtCreateRegion(nullptr, static_cast<DWORD>(sz), rd);
+        if (hrgn) SetWindowRgn(hwnd, hrgn, TRUE);
+    }
+    was_shaped = true;
+#elif !defined(_WIN32) && defined(IGXC_USE_SDL3)
+    Display* xdpy = static_cast<Display*>(
+        SDL_GetPointerProperty(SDL_GetWindowProperties(win),
+                               SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+    Window xwin = static_cast<Window>(
+        SDL_GetNumberProperty(SDL_GetWindowProperties(win),
+                              SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    if (!xdpy || !xwin) return;
+    if (!need_shape) {
+        XShapeCombineMask(xdpy, xwin, ShapeBounding, 0, 0, None, ShapeSet);
+        was_shaped = false;
+        return;
+    }
+    const int w = rf.width, h = rf.height;
+    const int bpr = (w + 7) / 8;
+    std::vector<char> bits(static_cast<size_t>(bpr) * h, 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (rf.pixels[(static_cast<size_t>(y) * w + x) * 4 + 3] >= 128) {
+                bits[static_cast<size_t>(y) * bpr + (x / 8)] |= static_cast<char>(1 << (x % 8));
+            }
+        }
+    }
+    Pixmap mask = XCreateBitmapFromData(xdpy, xwin, bits.data(),
+                                        static_cast<unsigned int>(w),
+                                        static_cast<unsigned int>(h));
+    if (mask != None) {
+        XShapeCombineMask(xdpy, xwin, ShapeBounding, 0, 0, mask, ShapeSet);
+        XFreePixmap(xdpy, mask);
+        was_shaped = true;
+    }
+#else
+    (void)win; (void)rf; (void)was_shaped;
+#endif
 }
 
 }  // namespace
@@ -70,20 +177,23 @@ int run_sdl_app(const AppOptions& cli_opts) {
         return 1;
     }
 
+    const bool compat_mode = is_running_in_wine_or_android();
+    const bool already_init = (SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) != 0;
+
+    if (!already_init) {
+        if (compat_mode) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
 #ifdef IGXC_USE_SDL3
-    #ifdef __ANDROID__
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
-#endif
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        std::cerr << "Error: SDL_Init failed: " << SDL_GetError() << "\n";
-        return 1;
-    }
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            std::cerr << "Error: SDL_Init failed: " << SDL_GetError() << "\n";
+            return 1;
+        }
 #else
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-        std::cerr << "Error: SDL_InitSubSystem failed: " << SDL_GetError() << "\n";
-        return 1;
-    }
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+            std::cerr << "Error: SDL_InitSubSystem failed: " << SDL_GetError() << "\n";
+            return 1;
+        }
 #endif
+    }
 
     int win_w = 0, win_h = 0;
     compute_target_size(media->natural_width(), media->natural_height(), opts, win_w, win_h);
@@ -108,24 +218,25 @@ int run_sdl_app(const AppOptions& cli_opts) {
         else if (opts.corner == "center") { init_x = disp.x + std::max(0, (disp.w - win_w) / 2); init_y = disp.y + std::max(0, (disp.h - win_h) / 2); }
     }
 
+    const bool use_fb_transparent = (!compat_mode && opts.transparent_bg && !opts.has_bg);
+
 #ifdef IGXC_USE_SDL3
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
-    SDL_WindowFlags flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_UTILITY;
-    #ifndef __ANDROID__
-    if (opts.transparent_bg && !opts.has_bg) flags |= SDL_WINDOW_TRANSPARENT;
-#endif
+    SDL_WindowFlags flags = SDL_WINDOW_BORDERLESS;
+    if (!compat_mode) flags |= SDL_WINDOW_UTILITY;
+    if (use_fb_transparent) flags |= SDL_WINDOW_TRANSPARENT;
     if (opts.always_on_top) flags |= SDL_WINDOW_ALWAYS_ON_TOP;
     SDL_Window* win = SDL_CreateWindow("iGxC", win_w, win_h, flags);
     if (win) SDL_SetWindowPosition(win, init_x, init_y);
 #else
-    Uint32 flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_SKIP_TASKBAR;
+    Uint32 flags = SDL_WINDOW_BORDERLESS;
+    if (!compat_mode) flags |= SDL_WINDOW_SKIP_TASKBAR;
     if (opts.always_on_top) flags |= SDL_WINDOW_ALWAYS_ON_TOP;
     SDL_Window* win = SDL_CreateWindow("iGxC", init_x, init_y, win_w, win_h, flags);
 #endif
 
     if (!win) {
         std::cerr << "Error: SDL_CreateWindow failed: " << SDL_GetError() << "\n";
-        SDL_Quit();
+        if (!already_init) SDL_Quit();
         return 1;
     }
 
@@ -133,7 +244,6 @@ int run_sdl_app(const AppOptions& cli_opts) {
         SDL_SetWindowOpacity(win, std::max(0.0f, std::min(1.0f, opts.opacity)));
     }
 
-    // Use native hit-test dragging on Windows/Wayland; manual global drag on X11
     const char* vdrv = SDL_GetCurrentVideoDriver();
     const bool is_x11_drv = (vdrv && std::strcmp(vdrv, "x11") == 0);
     if (!is_x11_drv) {
@@ -141,41 +251,50 @@ int run_sdl_app(const AppOptions& cli_opts) {
     }
 
 #ifdef IGXC_USE_SDL3
-    SDL_Renderer* ren = SDL_CreateRenderer(win, nullptr);
+    SDL_Renderer* ren = compat_mode ? SDL_CreateRenderer(win, "software") : SDL_CreateRenderer(win, nullptr);
+    if (!ren) ren = SDL_CreateRenderer(win, "software");
 #else
-    #ifdef __ANDROID__
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
-    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-#else
-    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    SDL_Renderer* ren = compat_mode
+        ? SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE)
+        : SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
 #endif
-#endif
+
     if (!ren) {
         std::cerr << "Error: SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
         SDL_DestroyWindow(win);
-        SDL_Quit();
+        if (!already_init) SDL_Quit();
         return 1;
     }
 
+    SDL_ShowWindow(win);
+    SDL_RaiseWindow(win);
+
     SDL_Texture* tex = nullptr;
     int tex_w = 0, tex_h = 0;
+    bool was_shaped = false;
 
     std::vector<RgbaFrame> cache;
+    std::vector<RgbaFrame> raw_alpha_cache;
     auto rebuild_cache = [&]() {
         cache.clear();
+        raw_alpha_cache.clear();
         if (media->is_video()) return;
         int n = media->frame_count();
         cache.resize(static_cast<size_t>(n));
+        raw_alpha_cache.resize(static_cast<size_t>(n));
         for (int i = 0; i < n; ++i) {
             media->get_frame(i, win_w, win_h, cache[static_cast<size_t>(i)]);
-            compose_rgba_bg(cache[static_cast<size_t>(i)], opts);
+            raw_alpha_cache[static_cast<size_t>(i)] = cache[static_cast<size_t>(i)];
+            compose_rgba_bg(cache[static_cast<size_t>(i)], opts, use_fb_transparent);
             cache[static_cast<size_t>(i)].delay_ms =
                 std::max(10, static_cast<int>(cache[static_cast<size_t>(i)].delay_ms / opts.speed));
         }
     };
 
-    auto upload_and_draw = [&](const RgbaFrame& rf) {
+    auto upload_and_draw = [&](const RgbaFrame& rf, const RgbaFrame* alpha_rf) {
+        if (alpha_rf) apply_window_cutout_shape(win, *alpha_rf, opts, was_shaped);
         if (!tex || tex_w != rf.width || tex_h != rf.height) {
             if (tex) SDL_DestroyTexture(tex);
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
@@ -186,11 +305,8 @@ int run_sdl_app(const AppOptions& cli_opts) {
         }
         if (tex) {
             SDL_UpdateTexture(tex, nullptr, rf.pixels.data(), rf.width * 4);
-            if (opts.transparent_bg && !opts.has_bg) {
-                SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
-            } else {
-                SDL_SetRenderDrawColor(ren, opts.bg_r, opts.bg_g, opts.bg_b, 255);
-            }
+            if (use_fb_transparent) SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
+            else SDL_SetRenderDrawColor(ren, opts.bg_r, opts.bg_g, opts.bg_b, 255);
             SDL_RenderClear(ren);
 #ifdef IGXC_USE_SDL3
             SDL_RenderTexture(ren, tex, nullptr, nullptr);
@@ -264,7 +380,7 @@ int run_sdl_app(const AppOptions& cli_opts) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
 #ifdef IGXC_USE_SDL3
-            if (ev.type == SDL_EVENT_QUIT) {
+            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
                 running = false;
             } else if (ev.type == SDL_EVENT_WINDOW_EXPOSED) {
                 need_redraw = true;
@@ -284,30 +400,18 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 else if (ev.wheel.y < 0) apply_resize(0.9);
             } else if (ev.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode k = ev.key.key;
-                if ((ev.key.mod & SDL_KMOD_CTRL) && k == SDLK_C) {
-                    running = false;
-                } else if (k == SDLK_SPACE) {
-                    paused = !paused;
-                    media->set_paused(paused);
-                    next_frame_at = clock::now();
-                } else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) {
-                    cur_idx = (cur_idx + 1) % static_cast<int>(cache.size());
-                    need_redraw = true;
-                } else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) {
-                    cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size());
-                    need_redraw = true;
-                } else if (opts.allow_zoom && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) {
-                    apply_resize(1.1);
-                } else if (opts.allow_zoom && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) {
-                    apply_resize(0.9);
-                }
+                if ((ev.key.mod & SDL_KMOD_CTRL) && k == SDLK_C) running = false;
+                else if (k == SDLK_SPACE) { paused = !paused; media->set_paused(paused); next_frame_at = clock::now(); }
+                else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx + 1) % static_cast<int>(cache.size()); need_redraw = true; }
+                else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size()); need_redraw = true; }
+                else if (opts.allow_zoom && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) apply_resize(1.1);
+                else if (opts.allow_zoom && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) apply_resize(0.9);
             }
 #else
-            if (ev.type == SDL_QUIT) {
-                running = false;
-            } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_EXPOSED) {
-                need_redraw = true;
-            } else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT && !opts.ghost && is_x11_drv) {
+            if (ev.type == SDL_QUIT) running = false;
+            else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE) running = false;
+            else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_EXPOSED) need_redraw = true;
+            else if (ev.type == SDL_MOUSEBUTTONDOWN && ev.button.button == SDL_BUTTON_LEFT && !opts.ghost && is_x11_drv) {
                 dragging = true;
                 SDL_GetGlobalMouseState(&drag_mx, &drag_my);
                 SDL_GetWindowPosition(win, &drag_wx, &drag_wy);
@@ -315,30 +419,18 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 int gx = 0, gy = 0;
                 SDL_GetGlobalMouseState(&gx, &gy);
                 SDL_SetWindowPosition(win, drag_wx + (gx - drag_mx), drag_wy + (gy - drag_my));
-            } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
-                dragging = false;
-            } else if (ev.type == SDL_MOUSEWHEEL && opts.allow_zoom) {
+            } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) dragging = false;
+            else if (ev.type == SDL_MOUSEWHEEL && opts.allow_zoom) {
                 if (ev.wheel.y > 0) apply_resize(1.1);
                 else if (ev.wheel.y < 0) apply_resize(0.9);
             } else if (ev.type == SDL_KEYDOWN) {
                 SDL_Keycode k = ev.key.keysym.sym;
-                if ((ev.key.keysym.mod & KMOD_CTRL) && k == SDLK_c) {
-                    running = false;
-                } else if (k == SDLK_SPACE) {
-                    paused = !paused;
-                    media->set_paused(paused);
-                    next_frame_at = clock::now();
-                } else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) {
-                    cur_idx = (cur_idx + 1) % static_cast<int>(cache.size());
-                    need_redraw = true;
-                } else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) {
-                    cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size());
-                    need_redraw = true;
-                } else if (opts.allow_zoom && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) {
-                    apply_resize(1.1);
-                } else if (opts.allow_zoom && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) {
-                    apply_resize(0.9);
-                }
+                if ((ev.key.keysym.mod & KMOD_CTRL) && k == SDLK_c) running = false;
+                else if (k == SDLK_SPACE) { paused = !paused; media->set_paused(paused); next_frame_at = clock::now(); }
+                else if (k == SDLK_RIGHT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx + 1) % static_cast<int>(cache.size()); need_redraw = true; }
+                else if (k == SDLK_LEFT && !media->is_video() && cache.size() > 1) { cur_idx = (cur_idx - 1 + static_cast<int>(cache.size())) % static_cast<int>(cache.size()); need_redraw = true; }
+                else if (opts.allow_zoom && (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS)) apply_resize(1.1);
+                else if (opts.allow_zoom && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) apply_resize(0.9);
             }
 #endif
         }
@@ -366,18 +458,17 @@ int run_sdl_app(const AppOptions& cli_opts) {
             if (looped) {
                 loops_done++;
                 if (opts.loop_limit > 0 && loops_done >= opts.loop_limit) {
-                    if (cli_opts.files.size() > 1 && !opts.has_each) {
-                        switch_file((file_idx + 1) % cli_opts.files.size());
-                    } else break;
+                    if (cli_opts.files.size() > 1 && !opts.has_each) switch_file((file_idx + 1) % cli_opts.files.size());
+                    else break;
                 }
             }
             if (got_new) {
-                compose_rgba_bg(vf, opts);
+                compose_rgba_bg(vf, opts, use_fb_transparent);
                 last_video_frame = std::move(vf);
                 need_redraw = true;
             }
             if (need_redraw && !last_video_frame.pixels.empty()) {
-                upload_and_draw(last_video_frame);
+                upload_and_draw(last_video_frame, nullptr);
                 need_redraw = false;
             }
             SDL_Delay(paused ? 30 : 4);
@@ -399,7 +490,8 @@ int run_sdl_app(const AppOptions& cli_opts) {
                 need_redraw = true;
             }
             if (need_redraw && !cache.empty()) {
-                upload_and_draw(cache[static_cast<size_t>(cur_idx)]);
+                upload_and_draw(cache[static_cast<size_t>(cur_idx)],
+                                &raw_alpha_cache[static_cast<size_t>(cur_idx)]);
                 need_redraw = false;
             }
             SDL_Delay(16);
@@ -409,10 +501,12 @@ int run_sdl_app(const AppOptions& cli_opts) {
     if (tex) SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
+    if (!already_init) {
 #ifdef IGXC_USE_SDL3
-    SDL_Quit();
+        SDL_Quit();
 #else
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
 #endif
+    }
     return 0;
 }
